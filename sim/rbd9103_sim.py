@@ -57,6 +57,8 @@ from dataclasses import dataclass, asdict, field
 from typing import Optional, Dict, Tuple
 
 PRODUCT_KEY = "9103-000"  # Normal-speed variant
+FIRMWARE_VERSION = "02.09"
+BUILD_DATE = "1-25-18"
 
 RANGE_TABLE = {
     0: ("AUTO ", 2e-9),   # internal FS used only for auto heuristics (start at smallest)
@@ -434,28 +436,41 @@ class RBD9103Simulator:
         return "ACK"
 
     async def cmd_query(self, params: str, writer):
-        # Basic status
-        rlabel, _ = RANGE_TABLE[self.cfg.range_code if not self.cfg.auto_range else 0]
-        range_mode = "AUTO" if self.cfg.auto_range else f"{self.cfg.range_code}"
-        bias = 1 if self.cfg.bias_enabled else 0
-        gnd = 1 if self.cfg.input_grounded else 0
-        filt = self.cfg.filter_setting
-        interval = self.cfg.sample_interval_ms
-        digits = self.cfg.digits
-        id_str = self.cfg.device_id
-        autocal = 1 if self.cfg.autocal_enabled else 0
-        if params == "1":
-            txt = (f"&A Q1,ID={id_str.strip()},RANGE={range_mode},RLABEL={rlabel.strip()},"
-                   f"BIAS={bias},GND={gnd},FILT={filt},INT={interval},DIG={digits},"
-                   f"AUTOCAL={autocal}\r\n")
-        elif params == "2":
-            txt = (f"&A Q2,OFFSETCAL_INPROG={int(self.state.offset_cal_in_progress)},"
-                   f"LAST_OFFSET_CAL={int(self.state.last_offset_cal_time)},"
-                   f"EXT_OFFSET={self.cfg.ext_offset_correction:.3e},"
-                   f"CHART_ZERO={self.cfg.chart_zero_adj:.3f},CHART_GAIN={self.cfg.chart_gain_adj:.5f}\r\n")
-        else:
-            txt = (f"&A Q,RANGE={range_mode},BIAS={bias},GND={gnd},INT={interval},DIG={digits}\r\n")
-        writer.write(txt.encode())
+        # Legacy multiline status format expected by EPICS driver
+        def fmt_range():
+            if self.cfg.auto_range:
+                return "AutoR"
+            # Convert internal label like '2nA' to '002nA'
+            raw = RANGE_TABLE[self.cfg.range_code][0].strip()  # e.g. '2nA'
+            # Split number and unit
+            idx = 0
+            while idx < len(raw) and (raw[idx].isdigit() or raw[idx] == '.'):  # just digits
+                idx += 1
+            num = raw[:idx] if idx > 0 else raw
+            units = raw[idx:]
+            try:
+                num_i = int(float(num))
+                num_str = f"{num_i:03d}"
+            except ValueError:
+                num_str = num
+            return f"{num_str}{units}"
+
+        lines = [
+            f"Firmware Version: {FIRMWARE_VERSION}",
+            f"Build: {BUILD_DATE}",
+            f"R, Range={fmt_range()}",
+            f"I, sample Interval={self.cfg.sample_interval_ms:04d} mSec",
+            f"L, Chart Log Update Interval={self.cfg.log_interval_ms:04d} mSec",
+            f"B, BIAS={'ON' if self.cfg.bias_enabled else 'OFF'}",
+            f"F, Filter={self.cfg.filter_setting:03d}",
+            f"V, FormatLen={self.cfg.digits}",
+            f"CA, Autocal={'ON' if self.cfg.autocal_enabled else 'OFF'}",
+            f"G, AutoGrounding={'ENABLED' if self.cfg.input_grounded else 'DISABLED'}",
+            f"Q, State=MEASURE",  # Simplified state
+            f"P, PID={self.cfg.device_id.strip()}"
+        ]
+        payload = "\r\n".join(lines) + "\r\n"
+        writer.write(payload.encode())
         await writer.drain()
 
     async def cmd_range(self, params: str, writer):
@@ -594,10 +609,10 @@ class RBD9103Simulator:
 # -----------------------------------------------------------------------------
 def parse_args():
     p = argparse.ArgumentParser(description="RBD9103 Picoammeter Low-Speed Protocol Simulator")
-    p.add_argument("--host", default="127.0.0.1", help="Listen host")
-    p.add_argument("--port", type=int, default=9103, help="Listen port")
-    p.add_argument("--persist", help="Path to JSON file for &Z storage")
-    p.add_argument("--debug", action="store_true", help="Enable debug logging")
+    p.add_argument("-i", "--ip", default="127.0.0.1", help="Listen ip address or hostname")
+    p.add_argument("-p", "--port", type=int, default=9103, help="Listen port")
+    p.add_argument("-j", "--persist", help="Path to JSON file for &Z storage")
+    p.add_argument("-d", "--debug", action="store_true", help="Enable debug logging")
     return p.parse_args()
 
 async def main():
@@ -620,7 +635,7 @@ async def main():
             # Windows may not support
             pass
 
-    server_task = asyncio.create_task(sim.start(args.host, args.port))
+    server_task = asyncio.create_task(sim.start(args.ip, args.port))
     await stop_event.wait()
     logger.info("Shutting down...")
     server_task.cancel()
