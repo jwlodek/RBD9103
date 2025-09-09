@@ -385,7 +385,7 @@ class RBD9103Simulator:
         return "ACK"
 
     async def cmd_key(self, params: str, writer):
-        txt = f"&A {PRODUCT_KEY}\r\n"
+        txt = f"{PRODUCT_KEY}\r\n"
         writer.write(txt.encode())
         await writer.drain()
 

@@ -16,7 +16,7 @@ DBD += $(PROD_IOC).dbd
 # $(PROD_IOC).dbd will be made up from these files:
 $(PROD_IOC)_DBD += base.dbd
 $(PROD_IOC)_DBD += asyn.dbd asynRecord.dbd
-$(PROD_IOC)_DBD += drvAsynSerialPort.dbd
+$(PROD_IOC)_DBD += drvAsynSerialPort.dbd drvAsynIPPort.dbd
 $(PROD_IOC)_DBD += calc.dbd calcSupport.dbd
 $(PROD_IOC)_DBD += iocAdmin.dbd busyRecord.dbd busySupport.dbd asSupport.dbd rbd9103.dbd
 
