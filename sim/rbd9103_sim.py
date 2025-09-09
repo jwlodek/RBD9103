@@ -84,6 +84,44 @@ SCALE_FACTORS = {
 
 LOW_SPEED_ONLY_UNSUPPORTED = {'f', 'i', 's', 'U'}  # will produce &E
 
+# -----------------------------------------------------------------------------
+# Logging Setup
+# -----------------------------------------------------------------------------
+
+class ColorFormatter(logging.Formatter):
+    """ANSI color formatter for warnings and errors."""
+    COLOR_MAP = {
+        logging.DEBUG: "\033[36m",      # Cyan
+        logging.INFO: "\033[32m",       # Green
+        logging.WARNING: "\033[33;1m",  # Bright Yellow
+        logging.ERROR: "\033[31;1m",    # Bright Red
+        logging.CRITICAL: "\033[41;97m"  # White on Red bg
+    }
+    RESET = "\033[0m"
+
+    def __init__(self, fmt: str, use_color: bool = True):
+        super().__init__(fmt)
+        self.use_color = use_color
+
+    def format(self, record: logging.LogRecord) -> str:
+        base = super().format(record)
+        if self.use_color and record.levelno in self.COLOR_MAP:
+            return f"{self.COLOR_MAP[record.levelno]}{base}{self.RESET}"
+        return base
+
+def setup_logging() -> logging.Logger:
+    logger = logging.getLogger("rbd9103_sim")
+    if logger.handlers:
+        return logger  # already configured
+    handler = logging.StreamHandler()
+    use_color = sys.stderr.isatty()
+    fmt = "%(asctime)s | %(levelname)-8s | %(message)s"
+    handler.setFormatter(ColorFormatter(fmt, use_color=use_color))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    return logger
+
 @dataclass
 class DeviceConfig:
     bias_enabled: bool = False
@@ -491,44 +529,21 @@ class RBD9103Simulator:
         elif abs_val < fs * 1e-6:
             status = '<'
         else:
-            # small chance unstable
             status = '*' if random.random() < 0.02 else '='
 
         units = UNITS_BY_RANGE.get(code, "nA")
         scale = SCALE_FACTORS[units]
-        scaled = value * scale  # value in displayed units
-
-        # digits defines total digits after decimal (we approximate)
-        # Format: sign separately, then X.XXXXXXX (one leading digit)
+        scaled = value * scale
         sign = '+' if scaled >= 0 else '-'
         scaled_abs = abs(scaled)
-        # We want 1 integer digit + '.' + up to 7 fractional digits (low-speed)
-        # We'll format with up to 'digits' significant fractional digits (bounded by 7)
-        frac_digits = min(self.cfg.digits, 7)
-        # Ensure at least 1 integer digit; scale if needed (rare with tiny numbers)
-        # Format with adequate fractional digits
-        fmt = f"{{:0.{frac_digits}f}}"
-        num_str = fmt.format(scaled_abs)
-
-        # Ensure there's one digit before decimal; if more, we may truncate to keep width
-        # We'll then pad/truncate to 1 + 1 + 7 = 9 chars (including decimal)
-        # Example target: X.XXXXXXX (length 9)
-        if '.' not in num_str:
-            num_str += '.'
-        parts = num_str.split('.')
-        int_part = parts[0]
-        frac_part = parts[1] if len(parts) > 1 else ''
-        if len(int_part) == 0:
-            int_part = '0'
-        # If int_part longer than 1, keep first digit and treat rest as fractional (crude)
-        if len(int_part) > 1:
-            merged = int_part + frac_part
-            int_part = merged[0]
-            frac_part = merged[1:]
-        # Pad / trim fractional to 7 digits
-        frac_part = (frac_part + '0' * 7)[:7]
-        core_val = f"{int_part}.{frac_part}"  # length 9
-        msg = f"&S,{status}{rlabel},{sign}{core_val},{units}\r\n"
+        # Format with configured digits (5-8) but don't pad beyond actual precision; then trim trailing zeros
+        fmt = f"{{:.{self.cfg.digits}f}}"
+        num_str = fmt.format(scaled_abs).rstrip('0').rstrip('.')
+        if num_str == '':  # safety
+            num_str = '0'
+        # Remove padding from range label
+        rlabel_clean = rlabel.strip()
+        msg = f"&S,{status}{rlabel_clean},{sign}{num_str},{units}\r\n"
         return msg
 
     async def _restart_autosample_task(self):
@@ -582,11 +597,15 @@ def parse_args():
     p.add_argument("--host", default="127.0.0.1", help="Listen host")
     p.add_argument("--port", type=int, default=9103, help="Listen port")
     p.add_argument("--persist", help="Path to JSON file for &Z storage")
+    p.add_argument("--debug", action="store_true", help="Enable debug logging")
     return p.parse_args()
 
 async def main():
     args = parse_args()
     logger = setup_logging()
+    if args.debug:
+        logger.setLevel(logging.DEBUG)
+        logger.debug("Debug logging enabled")
     sim = RBD9103Simulator(persist_path=args.persist, logger=logger)
 
     loop = asyncio.get_running_loop()
@@ -615,41 +634,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         pass
-
-# -----------------------------------------------------------------------------
-# Logging Setup (placed at end to avoid side-effects on import)
-# -----------------------------------------------------------------------------
-
-class ColorFormatter(logging.Formatter):
-    """ANSI color formatter for warnings and errors."""
-    COLOR_MAP = {
-        logging.DEBUG: "\033[36m",      # Cyan
-        logging.INFO: "\033[32m",       # Green
-        logging.WARNING: "\033[33;1m",  # Bright Yellow
-        logging.ERROR: "\033[31;1m",    # Bright Red
-        logging.CRITICAL: "\033[41;97m"  # White on Red bg
-    }
-    RESET = "\033[0m"
-
-    def __init__(self, fmt: str, use_color: bool = True):
-        super().__init__(fmt)
-        self.use_color = use_color
-
-    def format(self, record: logging.LogRecord) -> str:
-        base = super().format(record)
-        if self.use_color and record.levelno in self.COLOR_MAP:
-            return f"{self.COLOR_MAP[record.levelno]}{base}{self.RESET}"
-        return base
-
-def setup_logging() -> logging.Logger:
-    logger = logging.getLogger("rbd9103_sim")
-    if logger.handlers:
-        return logger  # already configured
-    handler = logging.StreamHandler()
-    use_color = sys.stderr.isatty()
-    fmt = "%(asctime)s | %(levelname)-8s | %(message)s"
-    handler.setFormatter(ColorFormatter(fmt, use_color=use_color))
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    return logger
